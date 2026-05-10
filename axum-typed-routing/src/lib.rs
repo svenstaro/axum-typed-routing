@@ -95,7 +95,7 @@
 use axum::routing::MethodRouter;
 
 type TypedHandler<S = ()> = fn() -> (&'static str, MethodRouter<S>);
-pub use axum_typed_routing_macros::route;
+pub use axum_typed_routing_macros::{route, uri};
 
 /// Adds typed routes, created with the [`route`] macro, to a router.
 ///
@@ -216,5 +216,84 @@ mod aide_support {
             let (path, method_router) = handler();
             self.api_route_with(path, method_router, transform)
         }
+    }
+}
+
+#[doc(hidden)]
+pub mod __private {
+    use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+    use std::fmt::Display;
+
+    const RESERVED: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    const PATH_WILDCARD: &AsciiSet = &RESERVED.remove(b'/');
+
+    /// Percent-encode a value for use in a URL query value or single path segment
+    pub fn encode_uri_param<T: Display>(v: T) -> String {
+        let s = v.to_string();
+        utf8_percent_encode(&s, RESERVED).to_string()
+    }
+
+    /// Percent-encode a value for use as a multi-segment path (preserves `/`)
+    ///
+    /// As the name implies, this is used for properly handling wildcard paths.
+    pub fn encode_uri_path_wildcard<T: Display>(v: T) -> String {
+        let s = v.to_string();
+        utf8_percent_encode(&s, PATH_WILDCARD).to_string()
+    }
+
+    /// Remove empty segments caused by leading, trailing or repeated slashes
+    ///
+    /// For instance:
+    /// - `/api/` -> `api`
+    /// - `////api` -> `api`
+    /// - `/api//v1/` -> `api/v1`
+    fn normalize_path(path: &str) -> String {
+        path.split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// Join a URL prefix and route URI with normalized slashes
+    ///
+    /// For instance:
+    /// - `/api` + `/users` -> `/api/users`
+    /// - `https://example.com/api/` + `/users` -> `https://example.com/api/users`
+    fn join_prefix(prefix: &str, uri: &str) -> String {
+        let uri = uri.trim_start_matches('/');
+
+        if let Some((scheme, rest)) = prefix.split_once("://") {
+            let rest = normalize_path(rest);
+            return format!("{scheme}://{rest}/{uri}");
+        }
+
+        let prefix = normalize_path(prefix);
+        if prefix.is_empty() {
+            format!("/{uri}")
+        } else {
+            format!("/{prefix}/{uri}")
+        }
+    }
+
+    /// Join an optional URL prefix and suffix to a generated route URI.
+    pub fn join_uri<P: Display, S: Display>(
+        prefix: Option<P>,
+        uri: String,
+        suffix: Option<S>,
+    ) -> String {
+        let mut uri = match prefix {
+            Some(prefix) => join_prefix(&prefix.to_string(), &uri),
+            None => uri,
+        };
+
+        if let Some(suffix) = suffix {
+            uri.push_str(&suffix.to_string());
+        }
+
+        uri
     }
 }

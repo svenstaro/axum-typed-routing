@@ -418,6 +418,82 @@ impl Parse for Route {
     }
 }
 
+pub struct Uri {
+    pub route_name: Ident,
+    pub params: Vec<(Ident, Option<Expr>)>,
+    pub prefix: Option<Expr>,
+    pub suffix: Option<Expr>,
+}
+
+fn parse_opt_expr(input: ParseStream) -> syn::Result<Option<Expr>> {
+    if input.peek(Token![_]) {
+        input.parse::<Token![_]>()?;
+        Ok(None)
+    } else {
+        input.parse::<Expr>().map(Some)
+    }
+}
+
+impl Parse for Uri {
+    /// In the trivial case, we're trying to parse something that looks like this:
+    /// hello()
+    /// However, it can also take parameters like this:
+    /// users(id = 3)
+    /// Or even prefixes and suffixes like this:
+    /// prefix = "/api", users(id = 3), suffix = "#fragment"
+    /// Prefixes and suffixes could even be expressions:
+    /// prefix = dynamic_prefix(), users(id = 3), suffix = dynamic_suffix()
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        // Parse something that looks like this: `prefix = "/hello, "`
+        let mut prefix = None;
+        if input.peek(kw::prefix) && input.peek2(Token![=]) {
+            input.parse::<kw::prefix>()?;
+            input.parse::<Token![=]>()?;
+            // If the next token is `_` it means the prefix is explicitly skipped.
+            prefix = parse_opt_expr(input)?;
+            input.parse::<Token![,]>()?;
+        }
+
+        // Parse a route call like `users(id = 123)` into a route name and parameters.
+        let route_name = input.parse::<Ident>()?;
+
+        let content;
+        parenthesized!(content in input);
+
+        let mut params = Vec::new();
+        while !content.is_empty() {
+            // Parse syntax in the format "ident = expr".
+            // If we see a `_`, it means the user wants to set `None` for an `Option`.
+            // However, it's not valid `Expr` so we must handle it differently.
+            let param_name = content.parse::<Ident>()?;
+            content.parse::<Token![=]>()?;
+            let value = parse_opt_expr(&content)?;
+            params.push((param_name, value));
+            content.parse::<Token![,]>().ok();
+        }
+
+        // If the input is empty, there's no suffix to parse.
+        let mut suffix = None;
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+            // Parse something that looks like this: `, suffix = "#fragment"`
+            if input.peek(kw::suffix) {
+                input.parse::<kw::suffix>()?;
+                input.parse::<Token![=]>()?;
+                // If the next token is `_` it means the suffix is explicitly skipped.
+                suffix = parse_opt_expr(input)?;
+            }
+        }
+
+        Ok(Self {
+            route_name,
+            params,
+            prefix,
+            suffix,
+        })
+    }
+}
+
 pub enum Method {
     Get(Span),
     Post(Span),
@@ -470,4 +546,6 @@ impl Method {
 mod kw {
     syn::custom_keyword!(debug);
     syn::custom_keyword!(with);
+    syn::custom_keyword!(prefix);
+    syn::custom_keyword!(suffix);
 }
